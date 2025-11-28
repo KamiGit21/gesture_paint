@@ -1,1 +1,3 @@
-# gesture_paint
+# my_paint
+
+A new Flutter project.
