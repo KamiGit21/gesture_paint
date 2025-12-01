@@ -1,32 +1,16 @@
+import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
 import 'dart:async';
 import 'dart:math' as math;
-import 'package:camera/camera.dart';
-import 'package:my_paint/pantallas/calibracion_pantalla.dart';
-import 'package:my_paint/pantallas/configuracion_pantalla.dart';
-import 'package:my_paint/widgets/herramientas.dart';
-import 'package:my_paint/widgets/puntos.dart';
 import '../modelos/modelo_punto.dart';
+import '../modelos/modelo_ojo.dart';
 import '../servicios/camara_servicio.dart';
 import '../servicios/seguimiento_ocular_servicio.dart';
-class Dibujo extends CustomPainter {
-  final double width;
-  final double height;
-
-  Dibujo({required this.width, required this.height});
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    // No default drawing here; this painter acts as the background layer.
-    // You can customize this to draw a background, grid, etc.
-    // Example (optional): draw a subtle white background
-    // final paint = Paint()..color = Colors.white;
-    // canvas.drawRect(Rect.fromLTWH(0, 0, width, height), paint);
-  }
-
-  @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
-}
+import '../pantallas/calibracion_pantalla.dart';
+import '../pantallas/configuracion_pantalla.dart';
+import '../widgets/puntos.dart';
+import '../widgets/dibujo.dart';
+import '../widgets/herramientas.dart';
 
 class Home extends StatefulWidget {
   const Home({super.key});
@@ -36,7 +20,7 @@ class Home extends StatefulWidget {
 }
 
 class _HomeState extends State<Home> {
-  // Variables de dibujo existentes
+  // Variables de dibujo
   double x = 0, y = 0;
   List<ModeloPunto> vPunto = [];
   Color colorActual = Colors.blue;
@@ -47,14 +31,13 @@ class _HomeState extends State<Home> {
   Offset finRegla = Offset.zero;
   bool usandoRegla = false;
 
-  // Nuevas variables para seguimiento ocular
+  // Variables de seguimiento ocular
   late CamaraServicio _camaraServicio;
   late SeguimientoOcularServicio _seguimientoServicio;
-  bool _seguimientoActivo = false;
+  bool _usandoOjos = false;
+  bool _calibrado = false;
+  ModeloOjo? _ultimoModeloOjo;
   bool _dibujandoConOjos = false;
-  Offset? _posicionOjo;
-  bool _mostrarCamara = false;
-  StreamSubscription? _streamSubscription;
 
   @override
   void initState() {
@@ -62,157 +45,274 @@ class _HomeState extends State<Home> {
     _camaraServicio = CamaraServicio();
     _seguimientoServicio = SeguimientoOcularServicio();
     
-    // Escuchar parpadeos para acciones
-    _streamSubscription = _seguimientoServicio.onParpadeo.listen((_) {
-      _onParpadeo();
+    // Configurar manejadores de parpadeo PRIMERO
+    _seguimientoServicio.setParpadeoHandlers(
+      onParpadeoSimple: _onParpadeoSimple,
+      onParpadeoDoble: _onParpadeoDoble,
+    );
+    
+    // Luego el listener normal
+    _seguimientoServicio.addListener(_onModeloOjoActualizado);
+  }
+
+  /// MANEJADOR DE PARPADEO SIMPLE - Pausar/reanudar dibujo
+  void _onParpadeoSimple() {
+    print('👁️ Parpadeo simple detectado - Alternar dibujo');
+    if (!_usandoOjos || !_calibrado) return;
+    
+    setState(() {
+      _dibujandoConOjos = !_dibujandoConOjos;
     });
+    
+    _mostrarMensaje(_dibujandoConOjos ? '🎨 Dibujando con ojos' : '⏸️ Dibujo pausado');
+  }
+
+  /// MANEJADOR DE PARPADEO DOBLE - Cambiar herramienta
+  void _onParpadeoDoble() {
+    print('👁️👁️ Parpadeo doble detectado - Cambiar herramienta');
+    if (!_usandoOjos) return;
+    
+    setState(() {
+      // Ciclo de herramientas: Pincel → Borrador → Regla → Pincel
+      if (isBorrando) {
+        // Cambiar de borrador a regla
+        isBorrando = false;
+        mostrarRegla = true;
+        _mostrarMensaje('📏 Modo regla activado');
+      } else if (mostrarRegla) {
+        // Cambiar de regla a pincel
+        mostrarRegla = false;
+        _mostrarMensaje('🖌️ Modo pincel activado');
+      } else {
+        // Cambiar de pincel a borrador
+        isBorrando = true;
+        _mostrarMensaje('🧽 Modo borrador activado');
+      }
+    });
+  }
+
+  void _onModeloOjoActualizado() {
+    if (!mounted) return;
+    
+    final modelo = _seguimientoServicio.ultimoModeloOjo;
+    if (modelo != null && _calibrado && _usandoOjos) {
+      setState(() {
+        // Actualizar posición del cursor
+        x = modelo.posicion.dx;
+        y = modelo.posicion.dy;
+        
+        // Solo dibujar si está activo el modo dibujo Y no está parpadeando
+        if (_dibujandoConOjos && !modelo.parpadeando) {
+          vPunto.add(ModeloPunto(
+            x: x,
+            y: y,
+            color: colorActual,
+            grosor: grosorActual,
+          ));
+        }
+        
+        _ultimoModeloOjo = modelo;
+      });
+    }
   }
 
   @override
   void dispose() {
-    _streamSubscription?.cancel();
+    _seguimientoServicio.removeListener(_onModeloOjoActualizado);
     _camaraServicio.dispose();
     _seguimientoServicio.dispose();
     super.dispose();
   }
 
-  /// Inicializa el seguimiento ocular
-  Future<void> _inicializarSeguimiento() async {
-    final inicializado = await _camaraServicio.inicializar();
-    
-    if (!inicializado) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(_camaraServicio.error ?? 'Error al inicializar cámara'),
-            backgroundColor: Colors.red,
-          ),
-        );
-      }
-      return;
-    }
-
-    // Mostrar pantalla de calibración
-    if (mounted) {
-      await Navigator.of(context).push(
-        MaterialPageRoute(
-          builder: (context) => CalibracionPantalla(
-            onPuntoCalibracion: (pantalla, ojo) {
-              _seguimientoServicio.agregarPuntoCalibracion(pantalla, ojo);
-            },
-            onCompletado: () {
-              setState(() {
-                _seguimientoActivo = true;
-              });
-              _seguimientoServicio.iniciar();
-              _iniciarProcesamiento();
-            },
-          ),
-        ),
-      );
+  Future<void> _toggleModoOjos() async {
+    if (!_usandoOjos) {
+      await _iniciarSeguimientoOcular();
+    } else {
+      await _detenerSeguimientoOcular();
     }
   }
 
-  /// Abre la pantalla de configuración
-  void _abrirConfiguracion() {
-    Navigator.of(context).push(
+  Future<void> _iniciarSeguimientoOcular() async {
+    try {
+      print('🎥 Iniciando seguimiento ocular...');
+      
+      await _camaraServicio.inicializar();
+      
+      if (_camaraServicio.controlador == null) {
+        throw Exception('No se pudo inicializar la cámara');
+      }
+
+      // Actualizar tamaño de pantalla en el servicio
+      final screenSize = MediaQuery.of(context).size;
+      _seguimientoServicio.actualizarTamanoPantalla(screenSize);
+
+      await _seguimientoServicio.iniciar(_camaraServicio.controlador!);
+      
+      setState(() {
+        _usandoOjos = true;
+        _dibujandoConOjos = false; // No dibujar automáticamente
+      });
+
+      print('✅ Seguimiento ocular iniciado');
+
+      // Iniciar calibración si no está calibrado
+      if (!_calibrado) {
+        await _iniciarCalibracion();
+      }
+
+    } catch (e) {
+      print('❌ Error al iniciar seguimiento ocular: $e');
+      _mostrarError('Error al iniciar cámara: $e');
+      await _detenerSeguimientoOcular();
+    }
+  }
+
+  Future<void> _detenerSeguimientoOcular() async {
+    await _seguimientoServicio.detener();
+    await _camaraServicio.detener();
+    
+    setState(() {
+      _usandoOjos = false;
+      _dibujandoConOjos = false;
+      _ultimoModeloOjo = null;
+    });
+    
+    print('🛑 Seguimiento ocular detenido');
+  }
+
+  Future<void> _iniciarCalibracion() async {
+    print('🎯 Iniciando calibración...');
+    
+    final result = await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (context) => CalibracionPantalla(
+          seguimientoServicio: _seguimientoServicio,
+          onPuntoCalibracion: (pantalla, ojo) {
+            print('📍 Punto calibración: Pantalla($pantalla) -> Ojo($ojo)');
+            _seguimientoServicio.agregarPuntoCalibracion(pantalla, ojo);
+          },
+          onCompletado: () {
+            print('✅ Calibración completada');
+          },
+        ),
+      ),
+    );
+
+    if (result == true) {
+      setState(() {
+        _calibrado = true;
+      });
+      print('✅ Sistema calibrado correctamente');
+      _mostrarMensaje('¡Calibración completada! Ahora puedes dibujar con tus ojos\n'
+          '👁️ Parpadeo simple: Pausar/Reanudar\n'
+          '👁️👁️ Parpadeo doble: Cambiar herramienta');
+    } else {
+      print('⚠️ Calibración cancelada');
+      await _detenerSeguimientoOcular();
+    }
+  }
+
+  void _mostrarError(String mensaje) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(mensaje),
+        backgroundColor: Colors.red,
+        duration: const Duration(seconds: 3),
+      ),
+    );
+  }
+
+  void _mostrarMensaje(String mensaje) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(mensaje),
+        backgroundColor: Colors.green,
+        duration: const Duration(seconds: 2),
+      ),
+    );
+  }
+
+  void _abrirConfiguracion() async {
+    await Navigator.push(
+      context,
       MaterialPageRoute(
         builder: (context) => ConfiguracionPantalla(
           configuracionActual: _seguimientoServicio.configuracion,
-          onGuardarConfiguracion: (nuevaConfig) {
+          onConfiguracionCambiada: (nuevaConfig) {
             _seguimientoServicio.actualizarConfiguracion(nuevaConfig);
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(
-                content: Text('✅ Configuración guardada'),
-                duration: Duration(seconds: 2),
-                backgroundColor: Colors.green,
-              ),
-            );
           },
         ),
       ),
     );
   }
 
-  /// Inicia el procesamiento de imágenes de la cámara
-  void _iniciarProcesamiento() {
-    if (!_camaraServicio.isInitialized) return;
-
-    _camaraServicio.controller?.startImageStream((CameraImage image) async {
-      if (_seguimientoActivo && !_camaraServicio.isProcessing) {
-        _camaraServicio.setProcessing(true);
-        
-        final modeloOjo = await _seguimientoServicio.procesarImagen(
-          image,
-          MediaQuery.of(context).size,
-        );
-
-        if (modeloOjo != null && mounted) {
-          setState(() {
-            _posicionOjo = modeloOjo.posicion;
-            
-            // Si está en modo dibujo con ojos, agregar puntos
-            if (_dibujandoConOjos && !modeloOjo.parpadeando) {
-              vPunto.add(ModeloPunto(
-                x: modeloOjo.posicion.dx,
-                y: modeloOjo.posicion.dy,
-                color: colorActual,
-                grosor: grosorActual,
-              ));
-            }
-          });
-        }
-        
-        _camaraServicio.setProcessing(false);
-      }
-    });
-  }
-
-  /// Maneja el evento de parpadeo
-  void _onParpadeo() {
+  void _recalibrar() async {
     setState(() {
-      _dibujandoConOjos = !_dibujandoConOjos;
-    });
-
-    // Feedback visual
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          _dibujandoConOjos ? '🎨 Modo dibujo activado' : '⏸️ Modo dibujo pausado',
-        ),
-        duration: const Duration(milliseconds: 500),
-        backgroundColor: _dibujandoConOjos ? Colors.green : Colors.orange,
-      ),
-    );
-  }
-
-  /// Detiene el seguimiento ocular
-  void _detenerSeguimiento() {
-    setState(() {
-      _seguimientoActivo = false;
+      _calibrado = false;
       _dibujandoConOjos = false;
     });
-    _seguimientoServicio.detener();
-    _camaraServicio.detenerStream();
+    _seguimientoServicio.limpiarCalibracion();
+    await _iniciarCalibracion();
+  }
+
+  // Métodos de dibujo manual (sin cambios)
+  void _borrarPuntosCercanos(double x, double y) {
+    vPunto.removeWhere((punto) {
+      final distancia = _calcularDistancia(punto.x, punto.y, x, y);
+      return distancia < grosorActual * 1.5;
+    });
+  }
+
+  void _trazarLineaRecta() {
+    if (inicioRegla == Offset.zero || finRegla == Offset.zero) return;
+
+    final distancia = _calcularDistancia(
+      inicioRegla.dx,
+      inicioRegla.dy,
+      finRegla.dx,
+      finRegla.dy,
+    );
+
+    final pasos = distancia ~/ (grosorActual / 3);
+
+    if (pasos > 0) {
+      for (int i = 0; i <= pasos; i++) {
+        final t = i / pasos;
+        final puntoX = inicioRegla.dx + t * (finRegla.dx - inicioRegla.dx);
+        final puntoY = inicioRegla.dy + t * (finRegla.dy - inicioRegla.dy);
+
+        vPunto.add(ModeloPunto(
+          x: puntoX,
+          y: puntoY,
+          color: colorActual,
+          grosor: grosorActual,
+        ));
+      }
+    }
+  }
+
+  double _calcularDistancia(double x1, double y1, double x2, double y2) {
+    return math.sqrt(math.pow(x2 - x1, 2) + math.pow(y2 - y1, 2));
   }
 
   @override
   Widget build(BuildContext context) {
     var screen = MediaQuery.of(context).size;
-    
+
     return Scaffold(
       body: Stack(
         children: [
-          // Capa de fondo (dibujo)
+          // Capa de fondo
           CustomPaint(
             painter: Dibujo(width: screen.width, height: screen.height),
           ),
-          
+
           // Capa de puntos dibujados
           CustomPaint(
             painter: Punto(vPunto: vPunto),
           ),
-          
+
           // Capa de herramientas (regla)
           if (mostrarRegla && inicioRegla != Offset.zero && finRegla != Offset.zero)
             CustomPaint(
@@ -225,83 +325,55 @@ class _HomeState extends State<Home> {
               ),
             ),
 
-          // Cursor del ojo (cuando el seguimiento está activo)
-          if (_seguimientoActivo && _posicionOjo != null)
+          // 🎯 CURSOR DE SEGUIMIENTO OCULAR MEJORADO
+          if (_usandoOjos && _ultimoModeloOjo != null)
             Positioned(
-              left: _posicionOjo!.dx - 15,
-              top: _posicionOjo!.dy - 15,
+              left: _ultimoModeloOjo!.posicion.dx - 15,
+              top: _ultimoModeloOjo!.posicion.dy - 15,
               child: Container(
                 width: 30,
                 height: 30,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  color: _dibujandoConOjos 
-                      ? colorActual.withOpacity(0.7)
-                      : Colors.white.withOpacity(0.5),
                   border: Border.all(
-                    color: _dibujandoConOjos ? Colors.white : Colors.blue,
+                    color: _dibujandoConOjos ? Colors.green : Colors.blue,
                     width: 3,
                   ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: (_dibujandoConOjos ? colorActual : Colors.blue)
-                          .withOpacity(0.5),
-                      blurRadius: 10,
-                      spreadRadius: 2,
-                    ),
-                  ],
+                  color: _dibujandoConOjos 
+                    ? Colors.green.withOpacity(0.3)
+                    : Colors.blue.withOpacity(0.3),
                 ),
-                child: _dibujandoConOjos
-                    ? const Icon(
-                        Icons.brush,
-                        color: Colors.white,
-                        size: 16,
-                      )
-                    : null,
-              ),
-            ),
-
-          // Preview de la cámara (opcional)
-          if (_mostrarCamara && _camaraServicio.isInitialized)
-            Positioned(
-              bottom: 80,
-              right: 20,
-              child: Container(
-                width: 150,
-                height: 150,
-                decoration: BoxDecoration(
-                  border: Border.all(color: Colors.white, width: 2),
-                  borderRadius: BorderRadius.circular(10),
-                  boxShadow: const [
-                    BoxShadow(
-                      color: Colors.black26,
-                      blurRadius: 10,
-                    ),
-                  ],
-                ),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(8),
-                  child: CameraPreview(_camaraServicio.controller!),
+                child: Center(
+                  child: _ultimoModeloOjo!.parpadeando 
+                    ? const Icon(Icons.visibility_off, size: 15, color: Colors.red)
+                    : Container(
+                        width: 8,
+                        height: 8,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: _dibujandoConOjos ? Colors.green : Colors.blue,
+                        ),
+                      ),
                 ),
               ),
             ),
 
-          // Detector de gestos táctiles (modo manual)
-          if (!_seguimientoActivo)
+          // Gestor de toques (solo para modo manual - cuando ojos no están activos)
+          if (!_usandoOjos)
             GestureDetector(
               onPanStart: (details) {
                 setState(() {
                   x = details.globalPosition.dx;
                   y = details.globalPosition.dy;
-                  
+
                   if (mostrarRegla && !usandoRegla) {
                     inicioRegla = Offset(x, y);
                     finRegla = Offset(x, y);
                     usandoRegla = true;
                   } else if (!isBorrando && !mostrarRegla) {
                     vPunto.add(ModeloPunto(
-                      x: x, 
-                      y: y, 
+                      x: x,
+                      y: y,
                       color: colorActual,
                       grosor: grosorActual,
                     ));
@@ -314,13 +386,13 @@ class _HomeState extends State<Home> {
                 setState(() {
                   x = details.globalPosition.dx;
                   y = details.globalPosition.dy;
-                  
+
                   if (mostrarRegla && usandoRegla) {
                     finRegla = Offset(x, y);
                   } else if (!isBorrando && !mostrarRegla) {
                     vPunto.add(ModeloPunto(
-                      x: x, 
-                      y: y, 
+                      x: x,
+                      y: y,
                       color: colorActual,
                       grosor: grosorActual,
                     ));
@@ -341,7 +413,7 @@ class _HomeState extends State<Home> {
               },
             ),
 
-          // Toolbar
+          // Toolbar de herramientas
           ToolBar(
             onColorChanged: (color) {
               setState(() {
@@ -385,142 +457,165 @@ class _HomeState extends State<Home> {
             mostrarRegla: mostrarRegla,
           ),
 
-          // Botones de control de seguimiento ocular
+          // INDICADORES DE ESTADO MEJORADOS
           Positioned(
-            bottom: 20,
-            left: 20,
+            top: 20,
+            right: 20,
             child: Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
               children: [
-                // Botón para activar/desactivar seguimiento
-                FloatingActionButton.extended(
-                  onPressed: _seguimientoActivo 
-                      ? _detenerSeguimiento 
-                      : _inicializarSeguimiento,
-                  icon: Icon(
-                    _seguimientoActivo ? Icons.visibility_off : Icons.visibility,
+                // Panel de estado ocular
+                if (_usandoOjos)
+                  Container(
+                    padding: const EdgeInsets.all(8),
+                    margin: const EdgeInsets.only(bottom: 10),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withOpacity(0.8),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Text(
+                          '👁️ Ojos: ${_calibrado ? 'CALIBRADO' : 'SIN CALIBRAR'}',
+                          style: TextStyle(
+                            color: _calibrado ? Colors.green : Colors.orange,
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        Text(
+                          '🎨 Dibujo: ${_dibujandoConOjos ? 'ACTIVO' : 'PAUSADO'}',
+                          style: TextStyle(
+                            color: _dibujandoConOjos ? Colors.green : Colors.grey,
+                            fontSize: 10,
+                          ),
+                        ),
+                        Text(
+                          '🛠️ Herramienta: ${isBorrando ? 'BORRAR' : mostrarRegla ? 'REGLA' : 'PINCEL'}',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 10,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                  label: Text(
-                    _seguimientoActivo ? 'Detener Ojos' : 'Usar Ojos',
+
+                // Botón principal de modo ojos
+                FloatingActionButton(
+                  heroTag: 'btn_ojos',
+                  onPressed: _toggleModoOjos,
+                  backgroundColor: _usandoOjos ? Colors.green : Colors.grey,
+                  child: Icon(
+                    _usandoOjos ? Icons.visibility : Icons.visibility_off,
+                    color: Colors.white,
                   ),
-                  backgroundColor: _seguimientoActivo ? Colors.red : Colors.green,
                 ),
                 
                 const SizedBox(height: 10),
-                
-                // Botón de configuración (solo visible cuando está activo)
-                if (_seguimientoActivo)
+
+                // Botón de dibujo con ojos (solo visible si está calibrado)
+                if (_usandoOjos && _calibrado)
                   FloatingActionButton(
-                    mini: true,
-                    onPressed: _abrirConfiguracion,
-                    backgroundColor: Colors.orange,
-                    child: const Icon(Icons.settings),
-                    tooltip: 'Configuración',
-                  ),
-                
-                const SizedBox(height: 10),
-                
-                // Botón para mostrar/ocultar cámara
-                if (_seguimientoActivo)
-                  FloatingActionButton(
-                    mini: true,
+                    heroTag: 'btn_dibujar',
                     onPressed: () {
                       setState(() {
-                        _mostrarCamara = !_mostrarCamara;
+                        _dibujandoConOjos = !_dibujandoConOjos;
                       });
+                      _mostrarMensaje(_dibujandoConOjos 
+                        ? '🎨 Dibujando con ojos' 
+                        : '⏸️ Dibujo pausado');
                     },
-                    backgroundColor: Colors.blue,
+                    backgroundColor: _dibujandoConOjos ? Colors.green : Colors.orange,
                     child: Icon(
-                      _mostrarCamara ? Icons.videocam : Icons.videocam_off,
+                      _dibujandoConOjos ? Icons.pause : Icons.play_arrow,
+                      color: Colors.white,
                     ),
-                    tooltip: 'Mostrar/Ocultar cámara',
+                  ),
+
+                const SizedBox(height: 10),
+
+                // Botón de recalibración
+                if (_usandoOjos)
+                  FloatingActionButton.small(
+                    heroTag: 'btn_recalibrar',
+                    onPressed: _recalibrar,
+                    backgroundColor: Colors.purple,
+                    child: const Icon(Icons.settings_backup_restore, 
+                      size: 20, color: Colors.white),
+                  ),
+
+                const SizedBox(height: 10),
+
+                // Botón de configuración
+                if (_usandoOjos)
+                  FloatingActionButton.small(
+                    heroTag: 'btn_config',
+                    onPressed: _abrirConfiguracion,
+                    backgroundColor: Colors.blueGrey,
+                    child: const Icon(Icons.settings, size: 20, color: Colors.white),
                   ),
               ],
             ),
           ),
 
-          // Indicador de estado
-          if (_seguimientoActivo)
+          // INSTRUCCIONES DE PARPADEO
+          if (_usandoOjos && _calibrado)
             Positioned(
-              top: 20,
-              right: 20,
+              bottom: 20,
+              left: 20,
               child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 15,
-                  vertical: 10,
-                ),
+                padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
-                  color: _dibujandoConOjos 
-                      ? Colors.green.withOpacity(0.9)
-                      : Colors.orange.withOpacity(0.9),
-                  borderRadius: BorderRadius.circular(20),
-                  boxShadow: const [
-                    BoxShadow(
-                      color: Colors.black26,
-                      blurRadius: 10,
-                    ),
-                  ],
+                  color: Colors.black.withOpacity(0.7),
+                  borderRadius: BorderRadius.circular(10),
                 ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
+                child: const Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Icon(
-                      _dibujandoConOjos ? Icons.brush : Icons.pause,
-                      color: Colors.white,
-                      size: 20,
-                    ),
-                    const SizedBox(width: 8),
                     Text(
-                      _dibujandoConOjos 
-                          ? 'Dibujando con ojos' 
-                          : 'Parpadea para dibujar',
-                      style: const TextStyle(
+                      'Controles por Parpadeo:',
+                      style: TextStyle(
                         color: Colors.white,
                         fontWeight: FontWeight.bold,
+                        fontSize: 12,
                       ),
                     ),
+                    SizedBox(height: 4),
+                    Text(
+                      '👁️ Simple: Pausar/Reanudar',
+                      style: TextStyle(color: Colors.white, fontSize: 10),
+                    ),
+                    Text(
+                      '👁️👁️ Doble: Cambiar herramienta',
+                      style: TextStyle(color: Colors.white, fontSize: 10),
+                    ),
                   ],
+                ),
+              ),
+            ),
+
+          // Preview de cámara (opcional, para debugging)
+          if (_usandoOjos && _camaraServicio.controlador != null)
+            Positioned(
+              bottom: 20,
+              right: 20,
+              child: Container(
+                width: 120,
+                height: 160,
+                decoration: BoxDecoration(
+                  border: Border.all(color: Colors.white, width: 2),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(6),
+                  child: CameraPreview(_camaraServicio.controlador!),
                 ),
               ),
             ),
         ],
       ),
     );
-  }
-
-  void _borrarPuntosCercanos(double x, double y) {
-    vPunto.removeWhere((punto) {
-      final distancia = _calcularDistancia(punto.x, punto.y, x, y);
-      return distancia < grosorActual * 1.5;
-    });
-  }
-
-  void _trazarLineaRecta() {
-    if (inicioRegla == Offset.zero || finRegla == Offset.zero) return;
-    
-    final distancia = _calcularDistancia(
-      inicioRegla.dx, inicioRegla.dy, 
-      finRegla.dx, finRegla.dy
-    );
-    
-    final pasos = distancia ~/ (grosorActual / 3);
-    
-    if (pasos > 0) {
-      for (int i = 0; i <= pasos; i++) {
-        final t = i / pasos;
-        final puntoX = inicioRegla.dx + t * (finRegla.dx - inicioRegla.dx);
-        final puntoY = inicioRegla.dy + t * (finRegla.dy - inicioRegla.dy);
-        
-        vPunto.add(ModeloPunto(
-          x: puntoX,
-          y: puntoY,
-          color: colorActual,
-          grosor: grosorActual,
-        ));
-      }
-    }
-  }
-
-  double _calcularDistancia(double x1, double y1, double x2, double y2) {
-    return math.sqrt(math.pow(x2 - x1, 2) + math.pow(y2 - y1, 2));
   }
 }

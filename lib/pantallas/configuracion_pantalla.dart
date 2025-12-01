@@ -4,12 +4,12 @@ import '../modelos/modelo_ojo.dart';
 /// Pantalla de configuración del seguimiento ocular
 class ConfiguracionPantalla extends StatefulWidget {
   final ConfiguracionOcular configuracionActual;
-  final Function(ConfiguracionOcular) onGuardarConfiguracion;
+  final Function(ConfiguracionOcular) onConfiguracionCambiada;
 
   const ConfiguracionPantalla({
     super.key,
     required this.configuracionActual,
-    required this.onGuardarConfiguracion,
+    required this.onConfiguracionCambiada,
   });
 
   @override
@@ -42,7 +42,7 @@ class _ConfiguracionPantallaState extends State<ConfiguracionPantalla> {
       usarAmbosOjos: _usarAmbosOjos,
     );
 
-    widget.onGuardarConfiguracion(nuevaConfig);
+    widget.onConfiguracionCambiada(nuevaConfig);
     Navigator.of(context).pop();
   }
 
@@ -62,6 +62,7 @@ class _ConfiguracionPantallaState extends State<ConfiguracionPantalla> {
       appBar: AppBar(
         title: const Text('Configuración de Seguimiento Ocular'),
         backgroundColor: Colors.blue,
+        foregroundColor: Colors.white,
         actions: [
           IconButton(
             icon: const Icon(Icons.restore),
@@ -104,23 +105,11 @@ class _ConfiguracionPantallaState extends State<ConfiguracionPantalla> {
           const Divider(height: 40),
 
           // Sección: Detección
-          _buildSeccionTitulo('Detección de Gestos', Icons.visibility),
+          _buildSeccionTitulo('Detección', Icons.visibility),
           const SizedBox(height: 10),
 
           _buildSliderCard(
-            titulo: 'Duración del Parpadeo',
-            descripcion: 'Tiempo máximo para considerar un parpadeo válido',
-            valor: _duracionParpadeo.toDouble(),
-            minimo: 100,
-            maximo: 500,
-            divisiones: 8,
-            onChanged: (value) => setState(() => _duracionParpadeo = value.toInt()),
-            formatoValor: (v) => '${v.toInt()} ms',
-            icono: Icons.timer,
-          ),
-
-          _buildSliderCard(
-            titulo: 'Confianza Mínima',
+            titulo: 'Umbral de Confianza',
             descripcion: 'Nivel mínimo de certeza para aceptar la detección',
             valor: _umbralConfianza,
             minimo: 0.3,
@@ -197,7 +186,7 @@ class _ConfiguracionPantallaState extends State<ConfiguracionPantalla> {
                   const Text(
                     '• Aumenta la sensibilidad si el cursor se mueve muy lento\n'
                     '• Aumenta el suavizado si el cursor tiembla mucho\n'
-                    '• Ajusta la duración del parpadeo si no se detecta bien\n'
+                    '• Reduce el umbral de confianza si no te detecta bien\n'
                     '• Usa buena iluminación para mejor detección',
                     style: TextStyle(fontSize: 14, height: 1.5),
                   ),
